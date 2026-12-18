@@ -1,0 +1,103 @@
+name: Build Android Example APK
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANDROID_NDK_VERSION: "26.1.10909125"
+
+jobs:
+  build-android-apk:
+    name: Android APK (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64-v8a
+            api: 33
+            type: Debug
+            gradle_task: assembleDebug
+          # Можно добавить и другие ABI, если нужно:
+          # - arch: armeabi-v7a
+          #   api: 29
+          #   type: Debug
+          #   gradle_task: assembleDebug
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set up JDK 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Get CMake and Ninja
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: '3.28'
+          ninjaVersion: latest
+
+      - name: Install Android Components
+        run: |
+          echo "y" | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-33"
+          echo "y" | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --install "build-tools;33.0.2"
+          echo "y" | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" >> $GITHUB_ENV
+          echo "ANDROID_NDK=${ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" >> $GITHUB_ENV
+
+      # Шаг 1: Собираем и устанавливаем SFML под выбранную ABI
+      - name: Configure CMake (SFML for Android)
+        run: |
+          cmake --preset dev -DCMAKE_VERBOSE_MAKEFILE=ON \
+            -GNinja \
+            -DCMAKE_ANDROID_ARCH_ABI=${{ matrix.arch }} \
+            -DCMAKE_SYSTEM_NAME=Android \
+            -DCMAKE_SYSTEM_VERSION=${{ matrix.api }} \
+            -DCMAKE_ANDROID_NDK=$ANDROID_NDK_ROOT \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_ANDROID_STL_TYPE=c++_shared \
+            -DSFML_RUN_DISPLAY_TESTS=OFF \
+            -DSFML_RUN_AUDIO_DEVICE_TESTS=OFF \
+            ${{ matrix.type == 'Debug' && '-DCMAKE_BUILD_TYPE=Debug -DSFML_FATAL_OPENGL_ERRORS=ON' || '' }}
+
+      - name: Build and Install SFML
+        run: cmake --build build --target install
+
+      # Шаг 2: Собираем APK-пример
+      - name: Make gradlew executable
+        run: chmod +x examples/android/gradlew
+
+      - name: Build Android Example APK
+        run: |
+          examples/android/gradlew ${{ matrix.gradle_task }} \
+            -p examples/android \
+            -P ARCH_ABI=${{ matrix.arch }} \
+            -P MIN_SDK=${{ matrix.api }} \
+            -P TARGET_SDK=33 \
+            -P NDK_VERSION=${ANDROID_NDK_VERSION} \
+            --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfml-android-example-${{ matrix.arch }}-${{ matrix.type }}
+          path: |
+            examples/android/app/build/outputs/apk/**/*.apk
+          retention-days: 30
